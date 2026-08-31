@@ -1,0 +1,138 @@
+[general]
+name=MAST
+qgisMinimumVersion=4.0
+qgisMaximumVersion=4.99
+version=1.0.0
+
+description=MAST (Mann-Kendall And Sen's Slope Trend Analyzer) — pixel-wise non-parametric trend analysis of raster time series. Mann-Kendall with a tie-aware variance, a continuity correction and the exact null distribution for short records; Theil-Sen slope; Benjamini-Hochberg false discovery rate control; optional Hamed & Rao (1998) autocorrelation correction on the detrended series; OLS slope, rate-normalised Innovative Trend Analysis (Sen 2012), a two-period mean contrast, a quadratic trend-shape diagnostic and a weighted ensemble.
+
+about=MAST performs pixel-wise non-parametric trend analysis on multi-temporal
+    raster stacks.
+
+    TREND TEST. The Mann-Kendall statistic is computed with a continuity
+    correction and a tie-aware variance. For short, untied records the
+    p-value is taken from the exact permutation null distribution of S rather
+    than the normal approximation, which is unusable in that range: for a
+    perfectly monotonic series the approximation returns p = 0.296 at n = 3
+    and p = 0.089 at n = 4, so no pixel could ever reach alpha = 0.05.
+
+    MULTIPLE TESTING. A pixel-wise significance map is a multiple-testing
+    problem with one hypothesis per pixel; at raw alpha = 0.05 roughly one
+    tested pixel in twenty appears significant with no trend present. MAST
+    therefore writes Benjamini-Hochberg adjusted p-values (p_value_fdr.tif)
+    alongside the raw ones and reports both counts. The raw p-value raster is
+    retained as a diagnostic, and its legend says so.
+
+    MISSING DATA. Observations are deleted pairwise, not listwise: a single
+    cloudy date costs only the comparisons it touches instead of discarding
+    the pixel. Every estimator — Mann-Kendall, Theil-Sen, OLS, ITA, the period
+    contrast and the curvature fit — honours the per-pixel valid mask.
+
+    SERIAL CORRELATION. The optional Hamed & Rao (1998) variance inflation
+    factor is derived from the rank autocorrelation function of the
+    Theil-Sen DETRENDED series, with the Anderson 95 % significance filter,
+    as the published method specifies. The inflation factor is written out so
+    the size of the correction is visible. When enabled, the period-contrast
+    Welch test also has its degrees of freedom deflated to the lag-1
+    effective sample size.
+
+    RATE OF CHANGE. Theil-Sen is the primary slope estimator. Three
+    commensurate complements are available, all in units per year: a
+    vectorised least-squares slope; Innovative Trend Analysis (Sen 2012),
+    normalised by the separation of the half-period centroids so that it is a
+    rate and not a level difference; and a two-period mean contrast with a
+    Welch test, reported as a descriptive complement rather than as an
+    independent published estimator. A user-weighted ensemble of the Sen, OLS
+    and ITA slopes is written together with the spread of the three, which
+    marks pixels not adequately described by a single monotonic slope.
+
+    TREND SHAPE. A closed-form quadratic fit reports the curvature term and
+    its p-value, separating accelerating and decelerating trajectories from
+    genuinely monotonic ones.
+
+    SCALE. The engine streams over the scene in pixel chunks with a bounded
+    working set, so large rasters do not exhaust memory.
+
+    Outputs are float32 GeoTIFFs (LZW, tiled) with a consistent NoData
+    sentinel and the CRS of the input, plus a JSON report. All input rasters
+    are verified to share one grid, geotransform and CRS before the run; a
+    mismatch aborts with a diagnostic instead of silently producing a
+    spatially meaningless result.
+
+    Requires NumPy, GDAL, SciPy and Matplotlib.
+    Compatible with QGIS 4.0+ (Qt6 / Python 3.12).
+
+author=Ömer K. Örücü
+email=omerorucu@sdu.edu.tr
+
+homepage=https://github.com/omerorucu/mast-qgis
+repository=https://github.com/omerorucu/mast-qgis
+tracker=https://github.com/omerorucu/mast-qgis/issues
+
+tags=Mann-Kendall, Sen slope, Theil-Sen, trend analysis, raster, time series, spatio-temporal, remote sensing, environmental monitoring, change detection, statistics, false discovery rate
+
+icon=icon.png
+category=Raster
+
+[changelog]
+1.0.0=First public release.
+
+    Trend test — Mann-Kendall with a continuity correction and a tie-aware
+    variance. For short, untied records the p-value comes from the exact
+    permutation null distribution of S rather than the normal approximation,
+    which is unusable there: for a perfectly monotonic series the
+    approximation returns p = 0.296 at n = 3 and p = 0.089 at n = 4, so no
+    pixel could ever reach alpha = 0.05.
+
+    Multiple testing — Benjamini-Hochberg adjusted p-values (p_value_fdr.tif)
+    with a configurable q, reported alongside the raw counts. The raw p-value
+    raster is kept as a diagnostic and its legend says so.
+
+    Missing data — pairwise rather than listwise deletion, with a configurable
+    per-pixel minimum, so one cloudy date costs only the comparisons it
+    touches instead of discarding the pixel.
+
+    Serial correlation — optional Hamed & Rao (1998) variance inflation,
+    measured on the Theil-Sen detrended series with the Anderson 95 %
+    significance filter, and written out as hr_inflation.tif. When enabled,
+    the period-contrast Welch test also has its degrees of freedom deflated
+    to the lag-1 effective sample size.
+
+    Slope estimators — Theil-Sen, ordinary least squares, Innovative Trend
+    Analysis (Sen 2012) normalised by the half-period centroid separation so
+    that it is a rate in units per year, and a two-period mean contrast with
+    a Welch test. A user-weighted ensemble of the first three is written
+    together with ensemble_spread.tif, the max-min of the three, which marks
+    pixels not adequately described by a single monotonic slope.
+
+    Trend shape — closed-form quadratic fit reporting the curvature term and
+    its p-value, separating accelerating and decelerating trajectories from
+    genuinely monotonic ones.
+
+    Input validation — grid dimensions, geotransform and CRS must match
+    across the stack and year labels must be distinct; a mismatch aborts with
+    a diagnostic rather than producing a spatially meaningless result.
+
+    Engineering — chunked streaming engine with a bounded working set, so
+    scene size does not drive peak memory; a QGIS-free analysis core
+    (mast.core) covered by 51 unit tests (python -m mast.tests.run_all).
+
+[support]
+issues=https://github.com/omerorucu/mast-qgis/issues
+forum=
+mailinglist=
+code=https://github.com/omerorucu/mast-qgis
+
+[advanced]
+experimental=False
+deprecated=False
+server=False
+hasProcessingProvider=False
+
+[license]
+name=GNU General Public License v2 or later
+file=LICENSE.txt
+
+[credits]
+Design and Development=Ömer K. Örücü, Süleyman Demirel University
+Special Thanks=QGIS Community, GDAL/OSGeo contributors, NumPy, SciPy and Matplotlib development teams
