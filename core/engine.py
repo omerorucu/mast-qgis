@@ -311,6 +311,8 @@ def run_analysis(arrays: list,
         progress(10 + 55 * (ci + 1) / n_chunks)
 
     del X, valid
+    if cancel_func is not None and cancel_func():
+        raise AnalysisCancelled("Analysis cancelled by the user.")
 
     n_exact = int(exact_f.sum())
     if n_exact:

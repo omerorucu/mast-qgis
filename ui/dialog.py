@@ -423,8 +423,9 @@ class MASTDialog(QDialog):
 
         self.cancel_btn = QPushButton("■  Cancel")
         self.cancel_btn.setToolTip(
-            "Stop the running analysis at the next block of pixels. "
-            "Nothing is written.")
+            "Stop the running analysis at the next block of pixels; "
+            "nothing is written.\nIf the computation has already finished, "
+            "its outputs are kept.")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel_run)
         act.addWidget(self.cancel_btn)
@@ -497,11 +498,14 @@ class MASTDialog(QDialog):
         """
         Year read from a file or layer name, or ``None``.
 
-        Recognised, in this order: a date ``YYYYMMDD`` (e.g. Landsat
-        ``..._20200715_...``), a MODIS ``AYYYYDDD`` stamp (``A2001001``), and
-        a free-standing four-digit year (``NDVI_1995``).
+        Recognised, in this order: a free-standing four-digit year
+        (``NDVI_1995``), a date ``YYYYMMDD`` (e.g. Landsat
+        ``..._20200715_...``) and a MODIS ``AYYYYDDD`` stamp (``A2001001``).
         """
         # '_' is a word character, so \b would miss "..._1995.tif"
+        m = re.findall(r'(?<!\d)(1[89]\d{2}|20\d{2})(?!\d)', name)
+        if m:
+            return int(m[0])
         m = re.search(r'(?<!\d)((?:19|20)\d{2})(0[1-9]|1[0-2])'
                       r'(0[1-9]|[12]\d|3[01])(?!\d)', name)
         if m:
@@ -509,8 +513,7 @@ class MASTDialog(QDialog):
         m = re.search(r'(?<![A-Za-z0-9])A((?:19|20)\d{2})(\d{3})(?!\d)', name)
         if m and 1 <= int(m.group(2)) <= 366:
             return int(m.group(1))
-        m = re.findall(r'(?<!\d)(1[89]\d{2}|20\d{2})(?!\d)', name)
-        return int(m[0]) if m else None
+        return None
 
     def _used_years(self) -> set:
         return {r['year'] for r in self.selected_rasters}
@@ -567,6 +570,7 @@ class MASTDialog(QDialog):
         for path in paths:
             name = os.path.basename(path)
             if self._already_selected(path=path):
+                self._log(f"  {name}: already in the time series — skipped.")
                 continue
             layer = QgsRasterLayer(path, name)
             if not layer.isValid():
@@ -768,6 +772,11 @@ class MASTDialog(QDialog):
             pass
         self._thread = None
         self._worker = None
+        # A close requested during the run is completed here, once the
+        # thread has really stopped.
+        if self._close_after_cancel:
+            self._close_after_cancel = False
+            self.close()
 
     def _cancel_run(self):
         if self._worker is not None:
@@ -781,9 +790,6 @@ class MASTDialog(QDialog):
         self.cancel_btn.setEnabled(False)
         self.run_btn.setEnabled(True)
         self.progress.setValue(0)
-        if self._close_after_cancel:
-            self._close_after_cancel = False
-            self.close()
 
     def _on_error(self, message: str, tb: str):
         self._log(f"\n  ERROR: {message}")
@@ -795,10 +801,8 @@ class MASTDialog(QDialog):
                 self._run_out, f"mast_analysis_log_{ts}_error_auto.txt"))
         self.cancel_btn.setEnabled(False)
         self.run_btn.setEnabled(True)
-        QMessageBox.critical(self, "MAST — Analysis Error", message)
-        if self._close_after_cancel:
-            self._close_after_cancel = False
-            self.close()
+        if not self._close_after_cancel:
+            QMessageBox.critical(self, "MAST — Analysis Error", message)
 
     def _on_finished(self, results: dict):
         out = results.pop('_output_path')
@@ -810,10 +814,15 @@ class MASTDialog(QDialog):
         self._run_out = out
         self.cancel_btn.setEnabled(False)
         if self._close_after_cancel:
-            # the run finished before the cancel request was reached
-            self._close_after_cancel = False
+            # The computation finished before the cancel request was
+            # reached: the outputs are on disk; keep the log with them and
+            # let the window close (see _on_thread_finished).
+            self._log("\n  The analysis finished before the cancel request "
+                      f"took effect; its outputs are in {out}")
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            self._save_log(path=os.path.join(
+                out, f"mast_analysis_log_{ts}_auto.txt"))
             self.run_btn.setEnabled(True)
-            self.close()
             return
 
         if load_layers:
@@ -909,6 +918,9 @@ class MASTDialog(QDialog):
             running = self._thread is not None and self._thread.isRunning()
         except RuntimeError:
             running = False
+        if running and self._close_after_cancel:
+            event.ignore()               # already cancelling; closes itself
+            return
         if running:
             ans = QMessageBox.question(
                 self, "MAST — Analysis Running",
