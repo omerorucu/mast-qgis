@@ -73,11 +73,17 @@ class MASTPlugin:
                 "  python -m pip install scipy matplotlib\n\n"
                 "Restart QGIS after installation.")
             return
-        if self.dialog is not None and self.dialog.isVisible():
-            self.dialog.raise_()
-            self.dialog.activateWindow()
-            return
-        self.dialog = MASTDialog(parent=self.iface.mainWindow())
+        # Reuse the window: a closed dialog keeps its raster selection and
+        # settings (its result rasters are released on close).
+        try:
+            if self.dialog is not None and self.dialog.isVisible():
+                self.dialog.raise_()
+                self.dialog.activateWindow()
+                return
+        except RuntimeError:          # the C++ object is gone
+            self.dialog = None
+        if self.dialog is None:
+            self.dialog = MASTDialog(parent=self.iface.mainWindow())
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()

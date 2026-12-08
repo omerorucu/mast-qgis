@@ -11,9 +11,9 @@ from qgis.PyQt.QtCore import QCoreApplication, Qt, QThread
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog,
     QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget,
-    QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableWidget,
+    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout)
-from qgis.core import QgsProject, QgsRasterLayer
+from qgis.core import QgsLayerTreeGroup, QgsProject, QgsRasterLayer  # noqa: F401
 
 from ..core.constants import (DEFAULT_FDR_Q, DEFAULT_MIN_OBS,
                               ENSEMBLE_WEIGHTS, MIN_TIME_STEPS,
@@ -25,11 +25,15 @@ from .worker import MASTWorker
 # visualisation window respectively.  Probe them by importing: a module can be
 # installed yet unimportable, and only a real import catches that.
 try:
-    from scipy import stats as _scipy_stats
-    import matplotlib as _matplotlib
-    SCIPY_AVAILABLE = (_scipy_stats is not None) and (_matplotlib is not None)
+    from scipy import stats as _scipy_stats  # noqa: F401
+    import matplotlib as _matplotlib          # noqa: F401
+    SCIPY_AVAILABLE = True
 except ImportError:
     SCIPY_AVAILABLE = False
+
+#: Item data role under which the layer id is stored in the project list.
+_LAYER_ID_ROLE = Qt.ItemDataRole.UserRole if hasattr(Qt, 'ItemDataRole') \
+    else Qt.UserRole
 
 
 #: (filename, layer name, style function, results key)
@@ -46,7 +50,7 @@ _LAYER_SPEC = [
      styles.style_change, 'change_map'),
     ('autocorr_lag1.tif', 'Lag-1 rank ACF (detrended)',
      styles.style_autocorr, 'autocorr_map'),
-    ('hr_inflation.tif', 'Hamed && Rao inflation factor',
+    ('hr_inflation.tif', 'Hamed & Rao inflation factor',
      styles.style_inflation, 'hr_inflation_map'),
     ('ols_slope.tif', 'OLS slope (units/yr)',
      styles.style_ols_slope, 'ols_map'),
@@ -98,6 +102,8 @@ class MASTDialog(QDialog):
         self.selected_rasters: list = []
         self.output_path: str = ""
         self.results: dict | None = None
+        self._run_out: str = ""
+        self._close_after_cancel = False
         self._viz_dlg = None
         self._thread: QThread | None = None
         self._worker: MASTWorker | None = None
@@ -171,6 +177,10 @@ class MASTDialog(QDialog):
             1, QHeaderView.ResizeMode.ResizeToContents)
         self.sel_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows)
+        # Years are assigned when a raster is added; the table only shows
+        # them.  To change a year, remove the raster and add it again.
+        self.sel_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers)
         right.addWidget(self.sel_table)
 
         row.addLayout(left, 1)
@@ -221,8 +231,9 @@ class MASTDialog(QDialog):
             "Pixels with fewer non-missing observations than this are written "
             "as NoData.\n\n"
             "Missing values are removed PAIRWISE, not listwise: a gap costs "
-            "only the\ncomparisons it touches, so a single cloudy date no "
-            "longer discards the pixel.\n\n"
+            "only the\ncomparisons it touches, so a single cloudy date does "
+            "not discard the pixel.\n\n"
+            "The value cannot exceed the number of selected rasters.\n\n"
             "Below 5 observations the exact Mann-Kendall null distribution "
             "cannot\nproduce p < 0.05 for any series, so a lower setting "
             "yields slope maps\nwithout usable significance.")
@@ -261,28 +272,38 @@ class MASTDialog(QDialog):
             "series it gives\n  n = 3 → p = 0.296   n = 4 → p = 0.089\n"
             "so no pixel can ever reach alpha = 0.05, whatever the data. The "
             "exact values\nare 0.333 and 0.083 — the honest answers, and the "
-            "reason short records are\nallowed at all.")
+            "reason short records are\nallowed at all.\n\n"
+            "Not applied when the Hamed & Rao correction is enabled: the "
+            "exact null\nassumes independence, so every pixel then uses the "
+            "corrected normal\napproximation.")
         lay3.addWidget(self.chk_exact)
 
         self.chk_autocorr = QCheckBox(
             "Correct for serial correlation  (Hamed && Rao, 1998)")
-        self.chk_autocorr.setChecked(False)
+        self.chk_autocorr.setChecked(True)
         self.chk_autocorr.setToolTip(
+            "On by default.\n\n"
             "Inflates Var(S) by the Hamed & Rao factor derived from the rank "
-            "autocorrelation\nfunction, and deflates the period-contrast "
-            "Welch degrees of freedom to the\nlag-1 effective sample size.\n\n"
+            "autocorrelation\nfunction, and uses the lag-1 effective sample "
+            "size in the period-contrast\nWelch test (standard error and "
+            "degrees of freedom).\n\n"
             "The autocorrelation is measured on the THEIL-SEN DETRENDED "
             "series, as the\npublished method specifies. Measured on the raw "
             "series the trend itself\ngenerates rank autocorrelation, so the "
             "inflation factor grows with the\nstrength of the trend and the "
             "correction then suppresses significance\nprecisely where a trend "
             "exists.\n\n"
-            "Only lags outside the Anderson 95 % bounds contribute.\n"
+            "Only lags outside the Anderson 95 % bounds contribute, and the "
+            "factor is\nfloored at 1, so the correction can only inflate "
+            "Var(S).\n"
             "Writes hr_inflation.tif so the size of the correction is "
             "visible.\n\n"
             "Reference: Hamed & Rao (1998), J. Hydrology 204, 182-196.")
         self.chk_autocorr.setStyleSheet("color:#6a1010; font-style:italic;")
         lay3.addWidget(self.chk_autocorr)
+        # the engine ignores the exact null under H&R; show that in the dialog
+        self.chk_autocorr.toggled.connect(self._sync_exact)
+        self._sync_exact(self.chk_autocorr.isChecked())
 
         # Methods
         m_row = QHBoxLayout()
@@ -335,9 +356,10 @@ class MASTDialog(QDialog):
             "independent published\nestimator: it is a plain two-sample mean "
             "contrast, and because it uses only\nthe two period means it "
             "cannot distinguish a steady trend from a single\nstep change.\n\n"
-            "The Welch test assumes independence within each half; enable the "
-            "serial\ncorrelation option to deflate its degrees of freedom to "
-            "the effective\nsample size.\n\n"
+            "The Welch test assumes independence within each half; with the "
+            "serial\ncorrelation option on, the lag-1 effective sample size "
+            "replaces each half's\nsample size in the standard error and the "
+            "degrees of freedom.\n\n"
             "Outputs: cte_slope.tif, cte_pvalue.tif")
         m_row.addWidget(self.chk_cte)
 
@@ -345,9 +367,13 @@ class MASTDialog(QDialog):
         self.chk_curv.setToolTip(
             "Quadratic term c of y = a + b·t + c·t², with a t-test, solved in "
             "closed form.\n\n"
-            "c > 0 marks an accelerating or upward-reversing trajectory, "
-            "c < 0 a\ndecelerating one; a non-significant c says the record is "
-            "adequately\ndescribed by a single monotonic slope.\n\n"
+            "The sign of c is read together with the direction of the trend:\n"
+            "  increasing trend:  c > 0 accelerating,  c < 0 decelerating\n"
+            "  decreasing trend:  c < 0 accelerating,  c > 0 decelerating\n"
+            "A non-significant c says the record is adequately described by "
+            "a single\nmonotonic slope. The map legend names only the shape "
+            "(convex / concave);\nthe Curvature tab of the visualisation "
+            "window combines it with the trend.\n\n"
             "Read it together with ensemble_spread.tif: significant curvature "
             "and wide\nestimator disagreement point at the same thing — a "
             "record that no single\nslope summarises well.\n\n"
@@ -379,11 +405,14 @@ class MASTDialog(QDialog):
         w_row.addWidget(note)
         w_row.addStretch()
         lay3.addLayout(w_row)
+        # the weights matter only for the ensemble
+        self.chk_ensemble.toggled.connect(self._sync_weights)
+        self._sync_weights(self.chk_ensemble.isChecked())
 
         grp3.setLayout(lay3)
         root.addWidget(grp3)
 
-        # ── 4 · actions ──────────────────────────────────────────────────
+        # ── actions ──────────────────────────────────────────────────────
         act = QHBoxLayout()
         self.run_btn = QPushButton("▶  Run MAST Analysis")
         self.run_btn.setStyleSheet(
@@ -391,6 +420,14 @@ class MASTDialog(QDialog):
             "padding:10px; border-radius:4px;")
         self.run_btn.clicked.connect(self._run)
         act.addWidget(self.run_btn)
+
+        self.cancel_btn = QPushButton("■  Cancel")
+        self.cancel_btn.setToolTip(
+            "Stop the running analysis at the next block of pixels. "
+            "Nothing is written.")
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel_run)
+        act.addWidget(self.cancel_btn)
 
         self.viz_btn = QPushButton("📊  Open Visualisation")
         self.viz_btn.setEnabled(False)
@@ -401,7 +438,7 @@ class MASTDialog(QDialog):
         self.progress = QProgressBar()
         root.addWidget(self.progress)
 
-        # ── 5 · log ──────────────────────────────────────────────────────
+        # ── 4 · log ──────────────────────────────────────────────────────
         grp5 = QGroupBox("4 · Analysis Log")
         lay5 = QVBoxLayout()
         self.log_box = QTextEdit()
@@ -413,8 +450,9 @@ class MASTDialog(QDialog):
         lb = QHBoxLayout()
         lb.addStretch()
         b = QPushButton("💾  Save Log")
-        b.setToolTip("Save the log to a text file (also auto-saved to the "
-                     "output directory).")
+        b.setToolTip("Save the log to a text file. Every run also saves it "
+                     "to the output directory\n(…_auto.txt after a "
+                     "successful run, …_error_auto.txt after a failed one).")
         b.clicked.connect(self._save_log)
         lb.addWidget(b)
         c = QPushButton("🗑  Clear Log")
@@ -432,30 +470,70 @@ class MASTDialog(QDialog):
         self.avail_list.clear()
         for layer in QgsProject.instance().mapLayers().values():
             if isinstance(layer, QgsRasterLayer):
-                self.avail_list.addItem(layer.name())
+                item = QListWidgetItem(layer.name())
+                item.setData(_LAYER_ID_ROLE, layer.id())
+                item.setToolTip(layer.source())
+                self.avail_list.addItem(item)
+
+    def _sync_exact(self, hr_on: bool):
+        self.chk_exact.setEnabled(not hr_on)
+        self.chk_exact.setText(
+            "Use the exact Mann-Kendall null distribution for short records"
+            + ("  (not used with the Hamed && Rao correction)" if hr_on else ""))
+
+    def _sync_weights(self, on: bool):
+        for spin in (self.spin_w_sen, self.spin_w_ols, self.spin_w_ita):
+            spin.setEnabled(on)
 
     @staticmethod
     def _raster_extensions():
-        return ('.tif', '.tiff', '.img', '.vrt', '.adf', '.nc',
+        # ArcInfo grids (.adf) are folders of component files and are opened
+        # through the folder itself, so they are not scanned file by file.
+        return ('.tif', '.tiff', '.img', '.vrt', '.nc',
                 '.hdf', '.h5', '.jp2', '.ecw', '.ers', '.asc')
 
     @staticmethod
-    def _guess_year(name: str) -> int:
-        m = re.findall(r'\b(1[89]\d{2}|20\d{2})\b', name)
-        return int(m[0]) if m else 2000
+    def _guess_year(name: str) -> int | None:
+        """
+        Year read from a file or layer name, or ``None``.
+
+        Recognised, in this order: a date ``YYYYMMDD`` (e.g. Landsat
+        ``..._20200715_...``), a MODIS ``AYYYYDDD`` stamp (``A2001001``), and
+        a free-standing four-digit year (``NDVI_1995``).
+        """
+        # '_' is a word character, so \b would miss "..._1995.tif"
+        m = re.search(r'(?<!\d)((?:19|20)\d{2})(0[1-9]|1[0-2])'
+                      r'(0[1-9]|[12]\d|3[01])(?!\d)', name)
+        if m:
+            return int(m.group(1))
+        m = re.search(r'(?<![A-Za-z0-9])A((?:19|20)\d{2})(\d{3})(?!\d)', name)
+        if m and 1 <= int(m.group(2)) <= 366:
+            return int(m.group(1))
+        m = re.findall(r'(?<!\d)(1[89]\d{2}|20\d{2})(?!\d)', name)
+        return int(m[0]) if m else None
 
     def _used_years(self) -> set:
         return {r['year'] for r in self.selected_rasters}
 
     def _ask_year(self, label: str) -> int | None:
         """Prompt for a year, refusing duplicates up front."""
-        guess = self._guess_year(label)
+        found = self._guess_year(label)
         used = self._used_years()
-        while guess in used:
-            guess += 1
+        if found is None:
+            guess = max(used) + 1 if used else 2000
+            note = "\n\nNo year was found in the name — enter it."
+        else:
+            guess = found
+            note = ""
+            while guess in used:
+                guess += 1
+            if guess != found:
+                note = (f"\n\nThe name suggests {found}, which is already "
+                        f"used; check the value.")
         while True:
             year, ok = QInputDialog.getInt(
-                self, "Assign Year", f"Year for «{label}»:", guess, 1800, 2200)
+                self, "Assign Year", f"Year for «{label}»:{note}", guess,
+                1800, 2200)
             if not ok:
                 return None
             if year in self._used_years():
@@ -466,14 +544,29 @@ class MASTDialog(QDialog):
                     "and OLS slopes divide by the time difference between "
                     "observations.")
                 guess = year + 1
+                note = ""
                 continue
             return year
+
+    @staticmethod
+    def _norm_path(p: str) -> str:
+        p = (p or "").split('|')[0]
+        return os.path.normcase(os.path.abspath(p)) if p else ""
+
+    def _already_selected(self, *, path: str = "", layer_id: str = "") -> bool:
+        np_ = self._norm_path(path) if path else ""
+        for r in self.selected_rasters:
+            if layer_id and r.get('layer_id') == layer_id:
+                return True
+            if np_ and self._norm_path(r['layer'].source()) == np_:
+                return True
+        return False
 
     def _add_paths(self, paths: list, source: str):
         added = 0
         for path in paths:
             name = os.path.basename(path)
-            if any(r.get('path') == path for r in self.selected_rasters):
+            if self._already_selected(path=path):
                 continue
             layer = QgsRasterLayer(path, name)
             if not layer.isValid():
@@ -515,17 +608,19 @@ class MASTDialog(QDialog):
     def _add_rasters(self):
         for item in self.avail_list.selectedItems():
             name = item.text()
-            if any(r['name'] == name and 'path' not in r
-                   for r in self.selected_rasters):
+            layer_id = item.data(_LAYER_ID_ROLE)
+            layer = QgsProject.instance().mapLayer(layer_id) if layer_id \
+                else None
+            if layer is None:
                 continue
-            matches = QgsProject.instance().mapLayersByName(name)
-            if not matches:
+            if self._already_selected(path=layer.source(), layer_id=layer_id):
                 continue
             year = self._ask_year(name)
             if year is None:
                 continue
             self.selected_rasters.append(
-                {'name': name, 'layer': matches[0], 'year': year})
+                {'name': name, 'layer': layer, 'layer_id': layer_id,
+                 'year': year})
         self._refresh_table()
 
     def _remove_rasters(self):
@@ -601,6 +696,14 @@ class MASTDialog(QDialog):
             QMessageBox.warning(self, "No Output Directory",
                                 "Select an output directory before running.")
             return
+        if self.spin_min_obs.value() > len(self.selected_rasters):
+            QMessageBox.warning(
+                self, "Minimum Observations Too High",
+                f"The minimum number of valid observations per pixel "
+                f"({self.spin_min_obs.value()}) exceeds the number of "
+                f"selected rasters ({len(self.selected_rasters)}), so no "
+                f"pixel could be tested.\n\nLower the minimum or add rasters.")
+            return
 
         ordered = sorted(self.selected_rasters, key=lambda x: x['year'])
         run_ens = self.chk_ensemble.isChecked()
@@ -627,8 +730,11 @@ class MASTDialog(QDialog):
 
         self.run_btn.setEnabled(False)
         self.viz_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
         self.progress.setValue(0)
         self.log_box.clear()
+        self.results = None
+        self._run_out = self.output_path
 
         try:
             if self._thread is not None and self._thread.isRunning():
@@ -645,6 +751,8 @@ class MASTDialog(QDialog):
         self._thread.started.connect(self._worker.run)
         self._worker.finished_signal.connect(self._thread.quit)
         self._worker.error_signal.connect(self._thread.quit)
+        self._worker.cancelled_signal.connect(self._thread.quit)
+        self._worker.cancelled_signal.connect(self._on_cancelled)
         self._thread.finished.connect(self._on_thread_finished)
         self._worker.log_signal.connect(self.log_box.append)
         self._worker.progress_signal.connect(self.progress.setValue)
@@ -661,12 +769,36 @@ class MASTDialog(QDialog):
         self._thread = None
         self._worker = None
 
+    def _cancel_run(self):
+        if self._worker is not None:
+            self._worker.cancel()
+            self.cancel_btn.setEnabled(False)
+            self._log("\n  Cancelling … the run stops at the next block of "
+                      "pixels.")
+
+    def _on_cancelled(self):
+        self._log("\n  Analysis cancelled. No output was written by this run.")
+        self.cancel_btn.setEnabled(False)
+        self.run_btn.setEnabled(True)
+        self.progress.setValue(0)
+        if self._close_after_cancel:
+            self._close_after_cancel = False
+            self.close()
+
     def _on_error(self, message: str, tb: str):
         self._log(f"\n  ERROR: {message}")
         if tb:
             self._log(tb)
-        QMessageBox.critical(self, "MAST — Analysis Error", message)
+        if self._run_out and os.path.isdir(self._run_out):
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            self._save_log(path=os.path.join(
+                self._run_out, f"mast_analysis_log_{ts}_error_auto.txt"))
+        self.cancel_btn.setEnabled(False)
         self.run_btn.setEnabled(True)
+        QMessageBox.critical(self, "MAST — Analysis Error", message)
+        if self._close_after_cancel:
+            self._close_after_cancel = False
+            self.close()
 
     def _on_finished(self, results: dict):
         out = results.pop('_output_path')
@@ -675,9 +807,24 @@ class MASTDialog(QDialog):
         results.pop('_geo_transform', None)
         results.pop('_projection', None)
         self.results = results
+        self._run_out = out
+        self.cancel_btn.setEnabled(False)
+        if self._close_after_cancel:
+            # the run finished before the cancel request was reached
+            self._close_after_cancel = False
+            self.run_btn.setEnabled(True)
+            self.close()
+            return
 
         if load_layers:
             self._log("\n  Loading output layers into QGIS …")
+            # One group per run, so successive runs stay apart in the
+            # Layers panel.
+            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            root = QgsProject.instance().layerTreeRoot()
+            group = root.insertGroup(
+                0, f"MAST — {os.path.basename(os.path.normpath(out))}  ({ts})")
+            q_run = float(results['statistics'].get('fdr_q', DEFAULT_FDR_Q))
             for fname, lname, style_fn, key in _LAYER_SPEC:
                 arr = results.get(key)
                 fpath = os.path.join(out, fname)
@@ -687,9 +834,13 @@ class MASTDialog(QDialog):
                 if not layer.isValid():
                     self._log(f"    ✗ {lname}  [invalid layer]")
                     continue
-                registered = QgsProject.instance().addMapLayer(layer)
+                registered = QgsProject.instance().addMapLayer(layer, False)
+                group.addLayer(registered)
                 try:
-                    style_fn(registered, arr)
+                    if style_fn is styles.style_pvalue_fdr:
+                        style_fn(registered, arr, q=q_run)
+                    else:
+                        style_fn(registered, arr)
                     self._log(f"    ✓ {lname}")
                 except Exception as exc:
                     self._log(f"    ✓ {lname}  [style error: {exc}]")
@@ -719,9 +870,12 @@ class MASTDialog(QDialog):
             f"α = 0.05\nwith no trend present at all — interpret "
             f"p_value_fdr.tif, not p_value.tif.\n\n"
             f"Output directory:\n{out}")
-        if results.get('warnings'):
-            msg += "\n\nWarnings:\n" + "\n".join(
-                f"  • {w}" for w in results['warnings'])
+        warn = list(results.get('warnings') or [])
+        if results.get('stale_files'):
+            warn.append("Files from an earlier run remain in the output "
+                        "folder: " + ", ".join(results['stale_files']))
+        if warn:
+            msg += "\n\nWarnings:\n" + "\n".join(f"  • {w}" for w in warn)
         QMessageBox.information(self, "MAST — Analysis Complete", msg)
 
         if show_viz:
@@ -737,7 +891,8 @@ class MASTDialog(QDialog):
             except Exception:
                 pass
             self._viz_dlg = None
-        dlg = MASTVisualisationDialog(self.results, self.output_path,
+        # charts are saved next to the outputs of the run they describe
+        dlg = MASTVisualisationDialog(self.results, self._run_out,
                                       parent=None)
         try:
             dlg.destroyed.connect(lambda: setattr(self, '_viz_dlg', None))
@@ -749,13 +904,31 @@ class MASTDialog(QDialog):
         dlg.activateWindow()
 
     def closeEvent(self, event):
-        if self._thread is not None and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait(5000)
+        running = False
+        try:
+            running = self._thread is not None and self._thread.isRunning()
+        except RuntimeError:
+            running = False
+        if running:
+            ans = QMessageBox.question(
+                self, "MAST — Analysis Running",
+                "An analysis is still running.\n\nCancel it and close the "
+                "window?")
+            if ans != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            # The computation stops at the next block of pixels; the window
+            # closes when the worker reports back.
+            self._close_after_cancel = True
+            self._cancel_run()
+            event.ignore()
+            return
         if self._viz_dlg is not None:
             try:
                 self._viz_dlg.close()
             except Exception:
                 pass
             self._viz_dlg = None
+        self.results = None          # release the result rasters
+        self.viz_btn.setEnabled(False)
         super().closeEvent(event)

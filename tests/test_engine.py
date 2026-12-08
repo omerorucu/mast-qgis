@@ -18,7 +18,7 @@ import unittest
 import numpy as np
 from osgeo import gdal, osr
 
-from ..core.engine import run_analysis
+from ..core.engine import run_analysis, AnalysisCancelled
 from ..core.rio import StackValidationError, validate_stack, read_band
 
 gdal.UseExceptions()
@@ -128,6 +128,18 @@ class TestValidation(_TempDir):
         got = read_band(p)
         self.assertTrue(np.isnan(got[0, 1]))
         self.assertEqual(got[1, 1], 4.0)
+
+    def test_scale_and_offset_are_applied(self):
+        a = np.array([[100.0, -9999.0], [300.0, 400.0]])
+        p = os.path.join(self.tmp, 'sc.tif')
+        _write(p, a)
+        ds = gdal.Open(p, gdal.GA_Update)
+        ds.GetRasterBand(1).SetScale(0.01)
+        ds.GetRasterBand(1).SetOffset(-1.0)
+        ds = None
+        got = read_band(p)
+        self.assertTrue(np.isnan(got[0, 1]))      # NoData before scaling
+        self.assertAlmostEqual(got[1, 1], 3.0)
 
 
 class TestEngine(_TempDir):
@@ -263,6 +275,48 @@ class TestEngine(_TempDir):
             self.assertIn(key, rep)
         self.assertIn('Benjamini-Hochberg', rep['methods']['multiple_testing'])
         self.assertIn('pairwise', rep['methods']['missing_data'])
+
+    def test_hr_correction_is_the_default(self):
+        years = list(range(2000, 2012))
+        arrays = [np.full((4, 4), 0.3 * (y - 2000)) for y in years]
+        res, out = self._run(arrays, years)
+        self.assertTrue(res['statistics']['autocorr_correction'])
+        self.assertTrue(os.path.exists(os.path.join(out, 'hr_inflation.tif')))
+
+    def test_report_summarises_every_written_layer(self):
+        rng = np.random.default_rng(3)
+        years = list(range(2000, 2016))
+        arrays = [0.2 * (y - 2000) + rng.normal(0, 1, (5, 5)) for y in years]
+        _, out = self._run(arrays, years, run_cte=True, run_curvature=True)
+        with open(os.path.join(out, 'statistics.json'), encoding='utf-8') as f:
+            rep = json.load(f)
+        stem = {'trend_map_zscore': 'zscore'}
+        tifs = [f[:-4] for f in os.listdir(out) if f.endswith('.tif')]
+        for t in tifs:
+            self.assertIn(stem.get(t, t), rep['raster_statistics'], t)
+        # only the estimators that ran are described
+        self.assertIn('cte', rep['methods'])
+        self.assertIn('curvature', rep['methods'])
+        self.assertNotIn('ita', rep['methods'])
+        self.assertNotIn('ols_slope', rep['raster_statistics'])
+
+    def test_leftover_files_are_flagged(self):
+        years = list(range(2000, 2012))
+        arrays = [np.full((4, 4), 0.3 * (y - 2000)) for y in years]
+        self._run(arrays, years, run_curvature=True)
+        res, out = self._run(arrays, years)
+        self.assertIn('curvature.tif', res['stale_files'])
+        with open(os.path.join(out, 'statistics.json'), encoding='utf-8') as f:
+            rep = json.load(f)
+        self.assertIn('curvature.tif', rep['files_not_from_this_run'])
+
+    def test_cancel_stops_before_writing(self):
+        years = list(range(2000, 2012))
+        arrays = [np.full((4, 4), 0.3 * (y - 2000)) for y in years]
+        with self.assertRaises(AnalysisCancelled):
+            self._run(arrays, years, cancel_func=lambda: True)
+        out = os.path.join(self.tmp, 'out')
+        self.assertFalse(os.path.exists(os.path.join(out, 'statistics.json')))
 
     def test_outputs_carry_crs_and_nodata(self):
         years = list(range(2000, 2012))

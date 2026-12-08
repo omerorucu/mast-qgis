@@ -150,7 +150,11 @@ class MASTVisualisationDialog(QDialog):
             meta.append(("Estimator Agreement", "spread", self._panel_spread))
         if r.get('corr_matrix') is not None:
             meta.append(("Correlation", "corr_matrix", self._panel_corr))
-        meta.append(("Method Comparison", "comparison", self._panel_compare))
+        n_est = sum(r.get(k) is not None for k in
+                    ('ols_map', 'ita_map', 'ensemble_map', 'cte_map'))
+        if n_est >= 1:              # Theil-Sen plus at least one other
+            meta.append(("Method Comparison", "comparison",
+                         self._panel_compare))
         self._tab_meta = meta
 
         for title, _stem, _fn in meta:
@@ -195,22 +199,34 @@ class MASTVisualisationDialog(QDialog):
         from scipy import stats as sp
         ax = fig.add_subplot(111)
         years = self.results['years']
-        arrays = self.results.get('arrays') or []
-        if not arrays:
-            ax.text(0.5, 0.5, 'Input rasters not retained.',
+        ts = self.results.get('timeseries') or {}
+        means = ts.get('mean') or []
+        if not means:
+            ax.text(0.5, 0.5, 'Per-date summaries not available.',
                     ha='center', va='center', transform=ax.transAxes)
             return
-        with np.errstate(invalid='ignore'):
-            means = [float(np.nanmean(a)) for a in arrays]
-            counts = [int(np.count_nonzero(np.isfinite(a))) for a in arrays]
+        counts = ts.get('valid_count') or []
+        full = ts.get('mean_complete') or []
+        n_full = int(ts.get('complete_pixels', 0))
 
         ax.plot(years, means, 'o-', lw=2.5, ms=7, color='#1565c0',
-                label='Regional mean', markerfacecolor='white',
-                markeredgewidth=2.0)
-        sl, ic, rr, *_ = sp.linregress(years, means)
-        ax.plot(years, [sl * y + ic for y in years], '--', color='#c62828',
-                lw=1.8,
-                label=f'OLS: {sl:+.4g} yr⁻¹  (R² = {rr ** 2:.3f})')
+                label='Regional mean (all valid pixels of each date)',
+                markerfacecolor='white', markeredgewidth=2.0)
+        ok = np.isfinite(means)
+        yv = np.asarray(years, dtype=float)[ok]
+        mv = np.asarray(means, dtype=float)[ok]
+        if len(yv) >= 3:
+            sl, ic, rr, *_ = sp.linregress(yv, mv)
+            ax.plot(years, [sl * y + ic for y in years], '--',
+                    color='#c62828', lw=1.8,
+                    label=f'OLS: {sl:+.4g} yr⁻¹  (R² = {rr ** 2:.3f})')
+        # With gaps the set of pixels behind each date differs; the mean over
+        # the pixels valid at every date is a fixed set and shows whether the
+        # gaps move the curve.
+        if len(set(counts)) > 1 and n_full > 0 and np.all(np.isfinite(full)):
+            ax.plot(years, full, 's--', lw=1.4, ms=4, color='#455a64',
+                    label=f'Mean of pixels valid at every date '
+                          f'(n = {n_full:,})')
         ax.set_xlabel('Year', fontsize=11, fontweight='bold')
         ax.set_ylabel('Mean Value', fontsize=11, fontweight='bold')
         ax.set_title('Regional Mean Time Series', fontsize=13,
@@ -270,12 +286,14 @@ class MASTVisualisationDialog(QDialog):
             ax2.text(b.get_x() + b.get_width() / 2, v,
                      f'{v:,.0f}', ha='center', va='bottom',
                      fontsize=9, fontweight='bold')
+        # headroom so that the note box does not cover the bar labels
+        ax2.set_ylim(0, 1.45 * max(raw_n, exp_false, fdr_n, 1))
         ax2.set_ylabel('Pixels declared significant', fontsize=10,
                        fontweight='bold')
         ax2.set_title('Multiple testing over '
                       f'{n_test:,} pixels', fontsize=11, fontweight='bold')
         ax2.grid(True, alpha=0.3, linewidth=0.6, axis='y')
-        ax2.text(0.5, 0.94,
+        ax2.text(0.5, 0.97,
                  "One hypothesis per pixel: at raw α = 0.05 roughly one\n"
                  "tested pixel in twenty looks significant under the null.\n"
                  "Interpret p_value_fdr.tif.",
@@ -293,9 +311,18 @@ class MASTVisualisationDialog(QDialog):
         flt = [x for x in raw if x[0] > 0]
         if flt:
             sz, lb, co, ex = zip(*flt)
-            ax.pie(sz, explode=ex, labels=lb, colors=co, autopct='%1.1f %%',
-                   startangle=90, textprops={'fontsize': 10},
+            tot = float(sum(sz))
+            # Small slices are labelled in the legend only, so that their
+            # labels cannot overlap.
+            ax.pie(sz, explode=ex, colors=co, startangle=90,
+                   autopct=lambda pc: f'{pc:.1f} %' if pc >= 4 else '',
+                   pctdistance=0.72, textprops={'fontsize': 10},
                    wedgeprops={'linewidth': 0.8, 'edgecolor': 'white'})
+            ax.legend([f'{l}: {s:,} pixels  ({100 * s / tot:.2f} %)'
+                       for s, l in zip(sz, lb)],
+                      loc='upper left', bbox_to_anchor=(0.80, 1.0),
+                      fontsize=9, frameon=False)
+            ax.set_aspect('equal')
         ax.set_title(
             f"Trend Direction — FDR controlled at q ≤ {st.get('fdr_q', 0.05):g}",
             fontsize=13, fontweight='bold', pad=10)
@@ -309,6 +336,18 @@ class MASTVisualisationDialog(QDialog):
             ax.axvline(-1.96, color='#e65100', ls=':', lw=1.5,
                        label='Z = ±1.96 (raw α = 0.05)')
             ax.axvline(1.96, color='#e65100', ls=':', lw=1.5)
+            # where Benjamini-Hochberg actually cut: smallest |Z| rejected
+            z_all = np.asarray(self.results['trend_map'], dtype=float)
+            q_all = self.results.get('p_fdr_map')
+            if q_all is not None:
+                q_all = np.asarray(q_all, dtype=float)
+                rej = np.isfinite(z_all) & np.isfinite(q_all) & \
+                    (q_all <= self.results['statistics'].get('fdr_q', 0.05))
+                if rej.any():
+                    zc = float(np.min(np.abs(z_all[rej])))
+                    ax.axvline(-zc, color='#238b45', ls='-', lw=1.6,
+                               label=f'BH cut-off |Z| = {zc:.3f}')
+                    ax.axvline(zc, color='#238b45', ls='-', lw=1.6)
             ax.axvline(float(np.median(v)), color='#00695c', ls='--', lw=2.0,
                        label=f'Median = {np.median(v):.3f}')
             ax.legend(fontsize=8, framealpha=0.9, edgecolor='#ccc')
@@ -391,26 +430,41 @@ class MASTVisualisationDialog(QDialog):
         self._style_ax(ax1)
 
         ax2 = fig.add_subplot(122)
-        p = self._valid(self.results.get('curvature_pvalue_map'))
-        if len(p) and len(c):
-            n = min(len(p), len(c))
-            sig = p[:n] < 0.05
-            conv = int(np.count_nonzero(sig & (c[:n] > 0)))
-            conc = int(np.count_nonzero(sig & (c[:n] < 0)))
-            lin = n - conv - conc
-            bars = ax2.bar(['Convex\n(accelerating)', 'Linear\n(monotonic)',
-                            'Concave\n(decelerating)'],
-                           [conv, lin, conc],
-                           color=['#08519c', '#bdbdbd', '#cc4c02'],
+        # Whether c accelerates or decelerates a trend depends on the trend's
+        # direction, so c is combined with the sign of the Theil-Sen slope.
+        # The three rasters are compared pixel by pixel on a common mask.
+        cm = self.results.get('curvature_map')
+        pm = self.results.get('curvature_pvalue_map')
+        sm = self.results.get('slope_map')
+        if cm is not None and pm is not None and sm is not None:
+            cf = np.asarray(cm, dtype=float).ravel()
+            pf = np.asarray(pm, dtype=float).ravel()
+            sf = np.asarray(sm, dtype=float).ravel()
+            ok = np.isfinite(cf) & np.isfinite(pf) & np.isfinite(sf)
+            cf, pf, sf = cf[ok], pf[ok], sf[ok]
+            sig = pf < 0.05
+            up, dn = sf > 0, sf < 0
+            cls = [
+                ('Accelerating\nincrease', sig & up & (cf > 0), '#08519c'),
+                ('Decelerating\nincrease', sig & up & (cf < 0), '#6baed6'),
+                ('Single slope\n(c not signif.)', ~sig, '#bdbdbd'),
+                ('Decelerating\ndecrease', sig & dn & (cf > 0), '#fd8d3c'),
+                ('Accelerating\ndecrease', sig & dn & (cf < 0), '#a63603'),
+            ]
+            vals = [int(np.count_nonzero(m)) for _, m, _ in cls]
+            bars = ax2.bar([n for n, _, _ in cls], vals,
+                           color=[k for _, _, k in cls],
                            alpha=0.88, edgecolor='white')
-            for b, v in zip(bars, [conv, lin, conc]):
+            for b, v in zip(bars, vals):
                 ax2.text(b.get_x() + b.get_width() / 2, v, f'{v:,}',
-                         ha='center', va='bottom', fontsize=9,
+                         ha='center', va='bottom', fontsize=8,
                          fontweight='bold')
-            ax2.text(0.5, 0.95,
-                     "Curvature p < 0.05, uncorrected.\n"
-                     "A single monotonic slope describes the\n"
-                     "'linear' class adequately.",
+            ax2.set_ylim(0, 1.40 * max(max(vals), 1))
+            ax2.tick_params(axis='x', labelsize=7.5)
+            ax2.text(0.5, 0.97,
+                     "Curvature p < 0.05, uncorrected; direction from the\n"
+                     "sign of the Theil-Sen slope. A single monotonic slope\n"
+                     "describes the grey class adequately.",
                      transform=ax2.transAxes, fontsize=8, ha='center',
                      va='top', bbox=dict(boxstyle='round,pad=0.4',
                                          fc='#e3f2fd', alpha=0.9,
@@ -437,12 +491,12 @@ class MASTVisualisationDialog(QDialog):
                 if scale > 1e-30:
                     note = (f"\nMedian spread / median |slope|\n"
                             f"  = {med / scale:.2f}")
-            ax.text(0.02, 0.97,
+            ax.text(0.98, 0.80,
                     f"n = {len(s):,}\nMax = {np.max(s):.5g}" + note
                     + "\n\nSmall spread → the trend\n"
                       "description does not depend\n"
                       "on the estimator chosen.",
-                    transform=ax.transAxes, fontsize=8, va='top',
+                    transform=ax.transAxes, fontsize=8, va='top', ha='right',
                     family='monospace',
                     bbox=dict(boxstyle='round,pad=0.4', fc='#fff3e0',
                               alpha=0.9, ec='#ffcc80'))
@@ -545,13 +599,25 @@ class MASTVisualisationDialog(QDialog):
         if stem in self._figs:
             self._save_one(self._figs[stem][0], stem, title)
 
+    def _save_dir(self):
+        """The run's output folder, or one folder asked for once."""
+        save_dir = self.output_path
+        if not save_dir or not os.path.isdir(save_dir):
+            from qgis.PyQt.QtWidgets import QFileDialog
+            save_dir = QFileDialog.getExistingDirectory(
+                self, "Select Folder to Save Charts")
+        return save_dir or None
+
     def _save_all(self):
+        save_dir = self._save_dir()
+        if not save_dir:
+            return
         saved = []
         for title, stem, _ in self._tab_meta:
             if stem not in self._figs:
                 continue
             path = self._save_one(self._figs[stem][0], stem, title,
-                                  silent=True)
+                                  silent=True, save_dir=save_dir)
             if path:
                 saved.append(os.path.basename(path))
         if saved:
@@ -559,17 +625,14 @@ class MASTVisualisationDialog(QDialog):
                 self, "All Tabs Saved",
                 f"Saved {len(saved)} file(s):\n\n"
                 + "\n".join(f"  • {s}" for s in saved)
-                + f"\n\nFolder:\n{self.output_path or '(user selected)'}")
+                + f"\n\nFolder:\n{save_dir}")
 
-    def _save_one(self, fig, stem, title, *, silent=False):
+    def _save_one(self, fig, stem, title, *, silent=False, save_dir=None):
         fmt = self.fmt_combo.currentText()
         ext = 'png' if fmt.startswith('PNG') else 'jpg'
         dpi = 600 if '600' in fmt else 300
-        save_dir = self.output_path
-        if not save_dir or not os.path.isdir(save_dir):
-            from qgis.PyQt.QtWidgets import QFileDialog
-            save_dir = QFileDialog.getExistingDirectory(
-                self, "Select Folder to Save Chart")
+        if save_dir is None:
+            save_dir = self._save_dir()
             if not save_dir:
                 return None
         out_path = os.path.join(save_dir, f"mast_{stem}.{ext}")

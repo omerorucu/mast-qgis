@@ -8,7 +8,7 @@ and unit-tested with a bare Python + NumPy + SciPy environment.
 
 PLUGIN_NAME    : str   = "MAST"
 PLUGIN_TITLE   : str   = "Mann-Kendall And Sen's Slope Trend Analyzer"
-PLUGIN_VERSION : str   = "1.0.0"
+PLUGIN_VERSION : str   = "1.0.1"
 
 #: Sentinel written into every output raster for pixels without a result.
 NODATA_VALUE   : float = -9999.0
@@ -29,9 +29,12 @@ DEFAULT_MIN_OBS : int = 5
 #: polynomial — instant.  Above this the normal approximation is accurate.
 EXACT_MK_MAX_N : int = 12
 
-#: Number of pixels processed per chunk in the streaming engine.  Peak
-#: working set is roughly  n(n-1)/2 x CHUNK_PIXELS x 8 bytes  for the
-#: Theil-Sen pairwise-slope matrix, i.e. ~1.5 GB at n = 40.
+#: Upper bound on the number of pixels processed per chunk in the streaming
+#: engine.  The chunk size itself comes from ``engine._auto_chunk``, which fits
+#: the Theil-Sen pair matrix and its median scratch space
+#: (n(n-1)/2 x 8 bytes x 3 per pixel) into a 256 MiB budget, with a floor of
+#: 20 000 pixels; at n = 40 the floor applies (about 357 MiB per chunk).  This
+#: bound binds only for very short records (n <= 7).
 CHUNK_PIXELS : int = 500_000
 
 #: Default ensemble weights (Sen | OLS | ITA).  All three are slopes in
@@ -40,3 +43,7 @@ ENSEMBLE_WEIGHTS : tuple = (0.40, 0.35, 0.25)
 
 #: Default false discovery rate for the Benjamini-Hochberg report.
 DEFAULT_FDR_Q : float = 0.05
+
+#: Lower bound of the Hamed & Rao factor n/n*.  At 1 the correction can only
+#: inflate Var(S); see :func:`mast.core.stats.hamed_rao_inflation`.
+HR_MIN_FACTOR : float = 1.0

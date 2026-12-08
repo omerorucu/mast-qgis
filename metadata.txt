@@ -2,9 +2,9 @@
 name=MAST
 qgisMinimumVersion=4.0
 qgisMaximumVersion=4.99
-version=1.0.0
+version=1.0.1
 
-description=MAST (Mann-Kendall And Sen's Slope Trend Analyzer) — pixel-wise non-parametric trend analysis of raster time series. Mann-Kendall with a tie-aware variance, a continuity correction and the exact null distribution for short records; Theil-Sen slope; Benjamini-Hochberg false discovery rate control; optional Hamed & Rao (1998) autocorrelation correction on the detrended series; OLS slope, rate-normalised Innovative Trend Analysis (Sen 2012), a two-period mean contrast, a quadratic trend-shape diagnostic and a weighted ensemble.
+description=MAST (Mann-Kendall And Sen's Slope Trend Analyzer) — pixel-wise non-parametric trend analysis of raster time series. Mann-Kendall with a tie-aware variance, a continuity correction and the exact null distribution for short records; Theil-Sen slope; Benjamini-Hochberg false discovery rate control; Hamed & Rao (1998) autocorrelation correction on the detrended series (on by default); OLS slope, rate-normalised Innovative Trend Analysis (Sen 2012), a two-period mean contrast, a quadratic trend-shape diagnostic and a weighted ensemble.
 
 about=MAST performs pixel-wise non-parametric trend analysis on multi-temporal
     raster stacks.
@@ -14,7 +14,9 @@ about=MAST performs pixel-wise non-parametric trend analysis on multi-temporal
     p-value is taken from the exact permutation null distribution of S rather
     than the normal approximation, which is unusable in that range: for a
     perfectly monotonic series the approximation returns p = 0.296 at n = 3
-    and p = 0.089 at n = 4, so no pixel could ever reach alpha = 0.05.
+    and p = 0.089 at n = 4, so no pixel could ever reach alpha = 0.05. The
+    exact null assumes independence and is therefore not used when the
+    Hamed & Rao correction is enabled.
 
     MULTIPLE TESTING. A pixel-wise significance map is a multiple-testing
     problem with one hypothesis per pixel; at raw alpha = 0.05 roughly one
@@ -28,13 +30,15 @@ about=MAST performs pixel-wise non-parametric trend analysis on multi-temporal
     the pixel. Every estimator — Mann-Kendall, Theil-Sen, OLS, ITA, the period
     contrast and the curvature fit — honours the per-pixel valid mask.
 
-    SERIAL CORRELATION. The optional Hamed & Rao (1998) variance inflation
-    factor is derived from the rank autocorrelation function of the
+    SERIAL CORRELATION. The Hamed & Rao (1998) variance inflation factor,
+    applied by default, is derived from the rank autocorrelation function of the
     Theil-Sen DETRENDED series, with the Anderson 95 % significance filter,
-    as the published method specifies. The inflation factor is written out so
-    the size of the correction is visible. When enabled, the period-contrast
-    Welch test also has its degrees of freedom deflated to the lag-1
-    effective sample size.
+    as the published method specifies. The factor is floored at 1, so the
+    correction can only inflate Var(S); chance negative autocorrelation would
+    otherwise shrink it and raise the false-positive rate on white noise. The
+    inflation factor is written out so the size of the correction is
+    visible. When enabled, the period-contrast Welch test uses the lag-1
+    effective sample size in its standard error and degrees of freedom.
 
     RATE OF CHANGE. Theil-Sen is the primary slope estimator. Three
     commensurate complements are available, all in units per year: a
@@ -48,10 +52,13 @@ about=MAST performs pixel-wise non-parametric trend analysis on multi-temporal
 
     TREND SHAPE. A closed-form quadratic fit reports the curvature term and
     its p-value, separating accelerating and decelerating trajectories from
-    genuinely monotonic ones.
+    genuinely monotonic ones; whether a given sign of the curvature term
+    accelerates or decelerates a trend depends on the trend's direction, and
+    the visualisation window combines the two.
 
-    SCALE. The engine streams over the scene in pixel chunks with a bounded
-    working set, so large rasters do not exhaust memory.
+    SCALE. The engine streams over the scene in pixel chunks, so the
+    pairwise-slope working set is bounded. The input stack itself is held in
+    memory as float64; process very large scenes in spatial tiles.
 
     Outputs are float32 GeoTIFFs (LZW, tiled) with a consistent NoData
     sentinel and the CRS of the input, plus a JSON report. All input rasters
@@ -75,6 +82,28 @@ icon=icon.png
 category=Raster
 
 [changelog]
+1.0.1=Autocorrelation lags are calendar separations; defaults and
+    displays aligned with the published description.
+
+    The Hamed & Rao correction is on by default. Slope and change layers use
+    a ten-class symmetric legend. statistics.json summarises every output
+    layer and describes only the estimators that were run. The curvature
+    legend names the shape (convex / concave) and the Curvature tab classes
+    accelerating and decelerating increases and decreases from the sign of
+    the curvature term together with the direction of the trend. The q-value
+    legend marks the classes significant at the chosen q*. Z = 0 has its own
+    class. A running analysis can be cancelled; output layers of a run are
+    grouped in the Layers panel; years are also read from YYYYMMDD and MODIS
+    AYYYYDDD stamps; band scale and offset are applied on reading.
+
+    The lag-k rank autocorrelation (lag-1 raster and Hamed & Rao correction)
+    now pairs time steps that are k grid steps apart in time, the grid step
+    being the greatest common divisor of the year differences. Before, lags
+    were offsets in the layer list, so a year missing from the whole stack
+    made its neighbours adjacent. The weights keep the published form, with
+    n the number of valid values of the pixel; for a complete, regularly
+    spaced record the factor is unchanged.
+
 1.0.0=First public release.
 
     Trend test — Mann-Kendall with a continuity correction and a tie-aware
@@ -94,7 +123,8 @@ category=Raster
 
     Serial correlation — optional Hamed & Rao (1998) variance inflation,
     measured on the Theil-Sen detrended series with the Anderson 95 %
-    significance filter, and written out as hr_inflation.tif. When enabled,
+    significance filter, floored at 1 (inflation only), and written out as
+    hr_inflation.tif. When enabled,
     the period-contrast Welch test also has its degrees of freedom deflated
     to the lag-1 effective sample size.
 
@@ -113,9 +143,9 @@ category=Raster
     across the stack and year labels must be distinct; a mismatch aborts with
     a diagnostic rather than producing a spatially meaningless result.
 
-    Engineering — chunked streaming engine with a bounded working set, so
-    scene size does not drive peak memory; a QGIS-free analysis core
-    (mast.core) covered by 51 unit tests (python -m mast.tests.run_all).
+    Engineering — chunked streaming engine with a bounded pairwise-slope
+    working set (the input stack is held in memory); a QGIS-free analysis core
+    (mast.core) covered by 56 unit tests (python -m mast.tests.run_all).
 
 [support]
 issues=https://github.com/omerorucu/mast-qgis/issues
@@ -131,7 +161,7 @@ hasProcessingProvider=False
 
 [license]
 name=GNU General Public License v2 or later
-file=LICENSE.txt
+file=LICENSE
 
 [credits]
 Design and Development=Ömer K. Örücü, Süleyman Demirel University

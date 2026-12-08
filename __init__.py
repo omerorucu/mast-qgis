@@ -8,7 +8,7 @@ time series.
 Author : Ömer K. Örücü <omerorucu@sdu.edu.tr>
 """
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 
 def classFactory(iface):

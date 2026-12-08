@@ -253,6 +253,83 @@ class TestHamedRao(unittest.TestCase):
         self.assertGreater(float(np.median(factor)), 1.5)
         self.assertGreater(float(used.mean()), 0.5)
 
+    def test_hr_factor_floor(self):
+        """
+        WHY: chance negative autocorrelation must not shrink Var(S).
+
+        On white noise some pixels show a significant negative lag; the
+        unrestricted factor then drops below 1 and the test becomes
+        anti-conservative.  The default floor keeps the factor at >= 1, and
+        min_factor=0.1 still exposes the unrestricted form.
+        """
+        rng = np.random.default_rng(3)
+        years = np.arange(1985, 2025, dtype=float)
+        X = rng.normal(0, 1.0, size=(years.size, 2000))
+        v = np.isfinite(X)
+        sen = st.theil_sen_slope(X, v, years)
+        default, _ = st.hamed_rao_inflation(X, v, years, sen)
+        free, _ = st.hamed_rao_inflation(X, v, years, sen, min_factor=0.1)
+        self.assertGreaterEqual(float(default.min()), 1.0)
+        self.assertLess(float(free.min()), 1.0)
+        self.assertTrue(np.allclose(default, np.maximum(free, 1.0)))
+
+    def test_calendar_positions(self):
+        """Annual record without 2012, five-year composites, fallback."""
+        yrs = np.array([y for y in range(1985, 2026) if y != 2012], float)
+        pos = st.calendar_positions(yrs)
+        self.assertEqual(int(pos[-1]), 40)
+        self.assertNotIn(27, pos.tolist())
+        self.assertEqual(st.calendar_positions(np.arange(1985, 2026, 5.0)).tolist(), list(range(9)))
+        self.assertEqual(st.calendar_positions(np.array([2000.5, 2001.25, 2003.0])).tolist(), [0, 1, 2])
+
+    def test_hr_calendar_equals_published_on_complete_series(self):
+        """
+        WHY: for a complete, regularly spaced series the calendar version must
+        be exactly the published Hamed & Rao factor (lag = offset, pairs = n - k).
+        """
+        rng = np.random.default_rng(4)
+        years = np.arange(1985, 2025, dtype=float)
+        e = rng.normal(0, 1.0, size=(years.size, 500))
+        X = np.empty_like(e); X[0] = e[0]
+        for k in range(1, years.size):
+            X[k] = 0.6 * X[k - 1] + e[k]
+        v = np.isfinite(X)
+        sen = st.theil_sen_slope(X, v, years)
+        cal, _ = st.hamed_rao_inflation(X, v, years, sen, min_factor=0.1)
+        lay, _ = st.hamed_rao_inflation(X, v, years, sen, min_factor=0.1,
+                                        positions=np.arange(years.size))
+        self.assertTrue(np.allclose(cal, lay))
+
+    def test_lag1_skips_absent_year(self):
+        """
+        WHY: a year missing from the whole stack must not make its neighbours
+        a lag-1 pair (2011 and 2013 are two years apart).
+        """
+        yrs = np.array([2009, 2010, 2011, 2013, 2014, 2015], float)
+        pos = st.calendar_positions(yrs)
+        i, j = st._lag_pairs(pos, 1)
+        pairs = {(int(yrs[a]), int(yrs[b])) for a, b in zip(i, j)}
+        self.assertNotIn((2011, 2013), pairs)
+        self.assertEqual(len(pairs), 4)
+        i2, j2 = st._lag_pairs(pos, 2)
+        self.assertIn((2011, 2013), {(int(yrs[a]), int(yrs[b])) for a, b in zip(i2, j2)})
+
+    def test_lag_without_pairs_is_ignored(self):
+        """
+        WHY: when gaps remove every pair at a lag (here only even years are
+        valid, so no two values are one year apart) that lag must contribute
+        nothing, rather than pairing values two years apart as lag 1.
+        """
+        years = np.arange(2000, 2012, dtype=float)
+        rng = np.random.default_rng(5)
+        X = rng.normal(0, 1.0, size=(years.size, 1))
+        X[1::2] = np.nan                       # only even years: no lag-1 pair exists
+        v = np.isfinite(X)
+        ranks = st.average_ranks(X, v)
+        rho, cnt = st.rank_acf(ranks, v, 1, st.calendar_positions(years))
+        self.assertEqual(float(cnt[0]), 0.0)
+        self.assertEqual(float(rho[0]), 0.0)
+
     def test_detrend_removes_slope(self):
         years = np.arange(2000, 2012, dtype=float)
         y = 3.0 * years - 17.0

@@ -112,9 +112,10 @@ def validate_stack(entries: list, log=None) -> dict:
     if len(years) < LOW_POWER_TIME_STEPS:
         warnings.append(
             f"Only {len(years)} time steps. The Mann-Kendall test has low "
-            f"power below {LOW_POWER_TIME_STEPS} observations; the exact null "
-            f"distribution is used automatically, but few pixels will reach "
-            f"significance even under a strong trend.")
+            f"power below {LOW_POWER_TIME_STEPS} observations, and few pixels "
+            f"will reach significance even under a strong trend. The exact "
+            f"null distribution is used for untied pixels only when its option "
+            f"is on and the Hamed & Rao correction is off.")
 
     gaps = np.diff(years)
     if len(np.unique(gaps)) > 1:
@@ -203,7 +204,8 @@ def validate_stack(entries: list, log=None) -> dict:
 def read_band(uri: str, name: str = "") -> np.ndarray:
     """
     Read band 1 of *uri* as float64 with every NoData representation mapped
-    to ``NaN``.
+    to ``NaN``.  A scale factor or offset stored with the band is applied, so
+    the values are in the physical units QGIS displays.
 
     ``NaN`` is used as the single internal missing-value marker so that the
     analysis engine can treat gaps pairwise.  The declared NoData value, any
@@ -216,11 +218,17 @@ def read_band(uri: str, name: str = "") -> np.ndarray:
     band = ds.GetRasterBand(1)
     arr = band.ReadAsArray().astype(np.float64)
     nd = band.GetNoDataValue()
+    scale = band.GetScale()
+    offset = band.GetOffset()
     ds = None
 
     if nd is not None and np.isfinite(nd):
         arr[arr == nd] = np.nan
     arr[arr == NODATA_VALUE] = np.nan
+    scale = 1.0 if scale in (None, 0) else float(scale)
+    offset = 0.0 if offset is None else float(offset)
+    if scale != 1.0 or offset != 0.0:
+        arr = arr * scale + offset
     return arr
 
 
@@ -230,7 +238,7 @@ def write_geotiff(array: np.ndarray,
                   projection: str,
                   nodata: float = NODATA_VALUE,
                   description: str = "") -> None:
-    """Write a single-band float32 GeoTIFF (LZW, tiled, predictor 2)."""
+    """Write a single-band float32 GeoTIFF (LZW, tiled, floating-point predictor)."""
     arr = np.asarray(array, dtype=np.float32)
     arr = np.where(np.isfinite(arr), arr, np.float32(nodata))
     rows, cols = arr.shape
@@ -238,7 +246,7 @@ def write_geotiff(array: np.ndarray,
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     ds = gdal.GetDriverByName('GTiff').Create(
         path, cols, rows, 1, gdal.GDT_Float32,
-        options=['COMPRESS=LZW', 'PREDICTOR=2', 'TILED=YES'])
+        options=['COMPRESS=LZW', 'PREDICTOR=3', 'TILED=YES'])
     ds.SetGeoTransform(geo_transform)
     ds.SetProjection(projection)
     band = ds.GetRasterBand(1)
