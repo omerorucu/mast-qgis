@@ -169,7 +169,7 @@ def _fdr_items(q: float):
                           f'q ≤ {lev:.3g}  |  Not significant at q* = {q:g}'))
     if levels[-1] < 0.25:
         items.append((0.250, QColor('#c7e9c0'), 'q ≤ 0.25  |  Not significant'))
-    items.append((1.000, QColor('#f7f7f7'), 'q > 0.25  |  Not significant'))
+    items.append((1.000, QColor('#f7f7f7'), f'q > {max(levels[-1], 0.25):g}  |  Not significant'))
     return items
 
 

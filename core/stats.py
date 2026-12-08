@@ -541,10 +541,10 @@ def quadratic_curvature(X: np.ndarray,
     p-value, per pixel, solved in closed form from the weighted normal
     equations (Cramer's rule) so that gaps are handled per pixel.
 
-    This is the *trend-shape* diagnostic: ``c > 0`` marks an accelerating or
-    reversing-upward trajectory, ``c < 0`` a decelerating one, and a
-    non-significant ``c`` says the record is adequately described by a single
-    monotonic slope.  It answers the non-linearity question in closed form,
+    This is the *trend-shape* diagnostic: ``c > 0`` accelerates an increase or
+    decelerates a decrease, ``c < 0`` the reverse (read with the direction of
+    the trend); a non-significant ``c`` says the record is adequately
+    described by a single monotonic slope.  It answers the non-linearity question in closed form,
     from the same weighted normal equations as :func:`ols_slope`, so it costs
     one extra pass and carries an exact standard error.
 
