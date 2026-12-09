@@ -55,9 +55,14 @@ available. The core tests need only NumPy and SciPy.
 
 ## Citation
 
-Örücü ÖK, Örücü S. MAST: a QGIS plugin for pixel-wise spatiotemporal trend
-analysis of raster time series using the Mann-Kendall test and Sen's slope
-estimator. *Earth Science Informatics* (in press).
+Örücü ÖK, Örücü S (2027) MAST: A QGIS plugin for pixel-wise spatiotemporal
+trend analysis of raster time series using the Mann-Kendall test and Sen's
+slope estimator. *Earth Science Informatics* 20:31.
+https://doi.org/10.1007/s12145-026-02350-0
+
+- Software archive (MAST 1.0.1): https://doi.org/10.5281/zenodo.24965648
+- Data, scripts and results of the case study: https://doi.org/10.5281/zenodo.24965882
+- Reference book (in Turkish): https://sekizgenacademy.com/mast/
 
 ## Licence
 
